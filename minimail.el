@@ -1606,8 +1606,7 @@ If MAILBOX is displayed in some buffer, update it."
   "Move message SET from MAILBOX to DESTINATION.
 If MAILBOX-BUFFER is non-nil, updating the UI when done."
   (athunk-let*
-      ((caps <- (-aget-capability (car mailbox)))
-       ;; MOVE is an IMAPv4rev1 extension (RFC 6851), but some servers
+      (;; MOVE is an IMAPv4rev1 extension (RFC 6851), but some servers
        ;; support it without advertising (minimail#6).
        (cmd (format "UID MOVE %s %s"
                     (-format-sequence-set set)
