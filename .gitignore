@@ -1,2 +1,6 @@
+# All hidden files, if not whitelisted
+.*
+!.gitignore
+!.elpaignore
 *.elc
 autoloads.el

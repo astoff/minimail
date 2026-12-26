@@ -1,5 +1,5 @@
 EMACS ?= emacs
-HOMEDIR ?= emacs-init/$(EMACS)
+HOMEDIR ?= .home/$(EMACS)
 BATCH = $(EMACS) --batch --init-directory='$(HOMEDIR)' -f package-initialize
 
 EL = minimail.el online-accounts.el
@@ -19,7 +19,7 @@ clean:
 	rm -f $(ELC)
 
 extraclean: clean
-	rm -rf emacs-init
+	rm -rf .home
 
 test: all
 	$(BATCH) -l ert -L . -l minimail-tests.el -f ert-run-tests-batch-and-exit
