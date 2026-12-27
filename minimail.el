@@ -1359,17 +1359,16 @@ ensures that MAILBOX-NAME, if given, is selected."
                       (-amake-process account)))
            (_ (setf (alist-get 'process (alist-get account -account-state))
                     proc))
-           (select <- (if (or (not mailbox)
-                              (equal mailbox (buffer-local-value
-                                              '-current-mailbox
-                                              (process-buffer proc))))
-                          (athunk-wrap nil)
-                        (-asend-command proc (format "SELECT %s"
-                                                     (-imap-quote mailbox)))))
+           (select (with-current-buffer (process-buffer proc)
+                     (when (and mailbox (not (equal mailbox -current-mailbox)))
+                       ;; A failed SELECT deselects the current
+                       ;; mailbox, see RFC 3501, § 6.3.1.
+                       (setq -current-mailbox nil)
+                       (format "SELECT %s" (-imap-quote mailbox)))))
+           (_ <- (if select (-asend-command proc select) (athunk-wrap nil)))
            (_ (when select
-                (setf (buffer-local-value '-current-mailbox
-                                          (process-buffer proc))
-                      mailbox)))
+                (with-current-buffer (process-buffer proc)
+                  (setq -current-mailbox mailbox))))
            (buffer <- (-asend-command proc command)))
         buffer))))
 
@@ -1436,10 +1435,11 @@ To be used where we know the information is already cached."
    :interval 0.1 :max-tries 100))
 
 (defun -aget-mailbox-status (mailbox)
-  "Get the IMAP status of MAILBOX, as returned by the EXAMINE command."
+  "Get the IMAP status of MAILBOX, as returned by the SELECT command."
   (athunk-let*
-      ((cmd (format "EXAMINE %s" (-imap-quote (cdr mailbox))))
-       (buffer <- (-amake-request (car mailbox) cmd)))
+      ;; FIXME: Here we potentially make two SELECTs in sequence.
+      ((cmd (format "SELECT %s" (-imap-quote (cdr mailbox))))
+       (buffer <- (-amake-request mailbox cmd)))
     (with-current-buffer buffer
       (-parse-select))))
 
