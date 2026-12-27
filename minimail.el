@@ -1999,8 +1999,14 @@ current message."
 
 ;;; Mailbox buffer
 
-(defvar-local -thread-data nil)
-(defvar-local -sort-by-thread nil)
+(defvar-local -sort-by-thread nil
+  "The current thread sorting state, either nil, `ascend' or `descend'.")
+
+(defvar-local -thread-collapsed nil
+  "In mailbox buffers, a hash table mapping message UIDs to collapse state.")
+
+(defvar-local -thread-data nil
+  "In mailbox buffers, a hash table mapping messages to thread information.")
 
 (defvar-keymap minimail-base-keymap
   :doc "Common keymap for Minimail mailbox and message buffers."
@@ -2037,6 +2043,8 @@ current message."
 (defvar-keymap minimail-mailbox-mode-map
   :parent (make-composed-keymap (list minimail-base-keymap vtable-map)
                                 special-mode-map)
+  "TAB" #'minimail-toggle-thread
+  "<backtab>" #'minimail-toggle-all-threads
   "RET" #'minimail-show-message
   "<double-mouse-1>" #'minimail-show-message
   "<double-down-mouse-1>" #'ignore
@@ -2119,9 +2127,13 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
   ;; Ensure we preserve sorting by column in the following sequence of
   ;; steps: sort by thread, then sort by column, then refresh buffer.
   (add-hook '-vtable-before-sort-by-current-column-hook
-            (lambda () (setq -sort-by-thread nil))
+            (lambda ()
+              (when -sort-by-thread
+                (setq -sort-by-thread nil)
+                (vtable-revert-command)))
             nil t)
   (add-hook 'context-menu-functions '-message-context-menu nil t)
+  (setq -thread-collapsed (make-hash-table))
   (setq-local
    buffer-undo-list t
    overlay-arrow-position nil
@@ -2134,11 +2146,34 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
     (replace-regexp-in-string message-subject-re-regexp ""
                               (downcase (or string "")))))
 
+(define-fringe-bitmap '-thread-expanded
+  [#b0000000
+   #b1000001
+   #b1100011
+   #b0110110
+   #b0011100
+   #b0001000
+   #b0000000])
+
+(define-fringe-bitmap '-thread-collapsed
+  [#b0110000
+   #b0011000
+   #b0001100
+   #b0000110
+   #b0001100
+   #b0011000
+   #b0110000])
+
 (defun -format-subject (message)
   "Subject string of MESSAGE formatted for the mailbox buffer."
   (let* ((ancestors (when -sort-by-thread
                       (reverse (-thread-ancestors message)))))
     (concat
+     ;; Thread collapsed/expanded indication
+     (when (and -sort-by-thread (-thread-children message))
+       (if (gethash (-message-uid message) -thread-collapsed)
+           #(" " 0 1 (display (left-fringe -thread-collapsed shadow)))
+         #(" " 0 1 (display (left-fringe -thread-expanded shadow)))))
      ;; Indicate an incomplete thread
      (when (-message-in-reply-to (car ancestors))
        (when (eq (car ancestors) message)
@@ -2304,10 +2339,10 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
                      (save-excursion
                        (goto-char overlay-arrow-position)
                        (-message-uid (vtable-current-object))))))
-    (vtable-revert-command)
-    (when -sort-by-thread
-      ;; FIXME: Can we avoid drawing the table twice?
-      (-sort-by-thread (eq -sort-by-thread 'descend)))
+    (pcase-exhaustive -sort-by-thread
+      ('ascend (-sort-by-thread))
+      ('descend (-sort-by-thread t))
+      ('nil (vtable-revert-command)))
     (when arrow-uid
       (save-excursion
         (if (-vtable-find-object (lambda (m) (eq (-message-uid m) arrow-uid)))
@@ -2350,14 +2385,32 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
                 (colnames (-settings-alist-get :mailbox-columns mailbox))
                 (sortnames (-settings-alist-get :mailbox-sort-by mailbox)))
            (make-vtable
-            :objects-function (lambda () (or -message-list '(())))
-            :columns (mapcar (lambda (v)
-                               (alist-get v minimail-mailbox-mode-column-alist))
-                             colnames)
-            :sort-by (mapcan (pcase-lambda (`(,col . ,dir))
-                               (when-let* ((i (seq-position colnames col)))
-                                 `((,i . ,dir))))
-                             sortnames))
+            :objects-function
+            (lambda ()
+              (cond
+               ;; Return a dummy item to avoid empty table issues
+               ((not -message-list) '(()))
+               ;; Filter out messages in collapsed threads
+               (-sort-by-thread
+                (mapcan (lambda (msg)
+                          (unless (any (lambda (m)
+                                         (gethash (-message-uid m)
+                                                  -thread-collapsed))
+                                       (cdr (-thread-ancestors msg)))
+                            (list msg)))
+                        -message-list))
+               ;; Else show everything; pass a copy since vtable
+               ;; operates destructively on its object list.
+               (t (copy-sequence -message-list))))
+            :columns
+            (mapcar (lambda (v)
+                      (alist-get v minimail-mailbox-mode-column-alist))
+                    colnames)
+            :sort-by
+            (mapcan (pcase-lambda (`(,col . ,dir))
+                      (when-let* ((i (seq-position colnames col)))
+                        `((,i . ,dir))))
+                    sortnames))
            (setq -sort-by-thread (alist-get 'thread sortnames)))
          (-mailbox-buffer-update messages))))))
 
@@ -2415,6 +2468,7 @@ many message, otherwise use `minimail-fetch-limit'."
       (push "\\Seen" (cdr (assq 'flags msg)))
       (vtable-update-object (vtable-current-table) msg))
     (setq-local overlay-arrow-position (copy-marker (pos-bol)))
+    (-expand-thread (vtable-current-table) msg)
     (athunk-run (-adisplay-message -current-mailbox (-message-uid msg)))))
 
 (defun minimail-show-message-raw ()
@@ -2456,6 +2510,57 @@ many message, otherwise use `minimail-fetch-limit'."
 (defun minimail-previous-message-unseen (direction)
   (interactive "p" minimail-mailbox-mode minimail-message-mode)
   (minimail-next-message-unseen (- direction)))
+
+(defun -expand-thread (table message)
+  "Ensure MESSAGE's thread in TABLE is in expanded state.
+Do nothing if not sorting by thread or thread already expanded."
+  (let ((uid (-message-uid message)))
+    (when (and -sort-by-thread (gethash uid -thread-collapsed))
+      (remhash uid -thread-collapsed)
+      (vtable-update-object table message)
+      (let ((location message))
+        (named-let recur ((parent message))
+          (dolist (child (-thread-children parent))
+            (vtable-insert-object table child location)
+            (setq location child)
+            (unless (gethash (-message-uid child) -thread-collapsed)
+              (recur child))))))))
+
+(defun minimail-toggle-thread ()
+  "Collapse or expand the (sub)thread at point."
+  (interactive nil minimail-mailbox-mode)
+  (unless -sort-by-thread
+    (user-error "Mailbox not sorted by thread"))
+  (let* ((table (vtable-current-table))
+         (msg (-current-message))
+         (uid (-message-uid msg)))
+    (cond
+     ((gethash uid -thread-collapsed)
+      (-expand-thread table msg))
+     ((-thread-children msg)
+      (puthash uid t -thread-collapsed)
+      (vtable-update-object table msg)
+      (dolist (child (cdr (-thread-flat msg)))
+        (vtable-remove-object table child))))))
+
+(defun minimail-toggle-all-threads ()
+  "Collapse or expand all threads."
+  (interactive nil minimail-mailbox-mode)
+  (unless -sort-by-thread
+    (user-error "Mailbox not sorted by thread"))
+  (let* ((table (-vtable-ensure-table))
+         (hide (hash-table-empty-p -thread-collapsed))
+         (reporter (make-progress-reporter
+                    (if hide "Hiding all threads" "Showing all threads"))))
+    (if hide
+        (progn
+          (dolist (msg -message-list)
+            (when (-thread-children msg)
+              (puthash (-message-uid msg) t -thread-collapsed))))
+      (clrhash -thread-collapsed))
+    (cl-letf (((vtable-sort-by table) nil))
+      (vtable-revert-command))
+    (progress-reporter-done reporter)))
 
 (defun minimail-quit-message-window (&optional kill)
   "If there is a window showing a message from this mailbox, quit it.
@@ -2621,12 +2726,17 @@ style.  If DESCEND is non-nil, use the opposite convention."
          (key (lambda (msg)
                 (let ((root (car (last (-thread-ancestors msg)))))
                   (cons (gethash root rootpos) (-thread-position msg)))))
-         (i 0)
-         messages)
+         (i 0))
+    ;; Reinsert all messages if some threads are collapsed and revert
+    ;; to the unthreaded sorting order.  FIXME: would be better to
+    ;; avoid drawing the table twice in this function.
+    (let ((-sort-by-thread nil))
+      (vtable-revert-command))
     (save-excursion
-      ;; Get messages in current sort order (unlike `vtable-objects')
-      ;; and at the same time fill rootpos with the sorting position
-      ;; of each thread root.
+      ;; Fill ROOTPOS with the sorting position of each thread root.
+      ;; We inspect the buffer in order to maintain the current sort
+      ;; order; `vtable-objects' doesn't give us access to that
+      ;; information.
       (vtable-beginning-of-table)
       (while-let ((msg (vtable-current-object)))
         (let* ((root (car (last (-thread-ancestors msg))))
@@ -2635,10 +2745,9 @@ style.  If DESCEND is non-nil, use the opposite convention."
                         (descend (max i j))
                         (t (min i j)))))
           (puthash root k rootpos))
-        (push msg messages)
         (incf i)
         (forward-line)))
-    (setq -message-list (sort messages :key key :in-place t))
+    (setq -message-list (sort -message-list :key key :in-place t))
     ;; Little hack to force vtable to redisplay with our new sorting.
     (cl-letf (((vtable-sort-by table) nil))
       (vtable-revert-command))))
@@ -2653,12 +2762,10 @@ or t to toggle between those options."
           ((or 'nil 'ascend 'descend) arg)
           ('t (cadr (memq -sort-by-thread '(nil ascend descend))))))
   (message "Sorting by thread: %s" (or -sort-by-thread 'off))
-  ;; First re-sort the table by the original criteria, either because
-  ;; that's the final goal or in preparation for the thread sorting
-  ;; step.
-  (vtable-revert-command)
-  (when -sort-by-thread
-    (-sort-by-thread (eq -sort-by-thread 'descend))))
+  (pcase-exhaustive -sort-by-thread
+    ('ascend (-sort-by-thread))
+    ('descend (-sort-by-thread t))
+    ('nil (vtable-revert-command))))
 
 ;;; Message buffer
 
