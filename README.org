@@ -38,8 +38,13 @@ planned:
 ** Try it out
 
 Minimail comes pre-configured to access the Emacs mailing lists served
-by [[https://yhetil.org/][Yhetil]] via anonymous IMAP.  Just type =M-x minimail-show-mailboxes RET=
-to try it out.
+by [[https://yhetil.org/][Yhetil]] via anonymous IMAP.  Just type =M-x minimail-show-mailboxes
+RET= to try it out.  This will show the mailbox hierarchy as in the
+left window below.  From there you can access different mailboxes and
+read messages in them.
+
+#+caption: The mailbox tree on the left, and a mailbox and message on the right.
+[[https://codeberg.org/astoff/minimail/raw/branch/images/screenshot.png]]
 
 ** Configuration
 

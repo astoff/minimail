@@ -15,6 +15,10 @@ $(HOMEDIR):
 %.elc: %.el $(HOMEDIR)
 	$(BATCH) -f batch-byte-compile $<
 
+images: generate-icons.el
+	emacs -x generate-icons.el
+	touch images
+
 clean:
 	rm -f $(ELC)
 

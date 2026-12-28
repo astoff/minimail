@@ -549,7 +549,7 @@ possible, see `minimail--key-match-p'."
 (defface minimail-mode-line-error '((t :inherit error))
   "Face to indicate an error in the mode line.")
 
-(defface minimail-line-drawing '((t :inherit default))
+(defface minimail-line-drawing '((t :inherit shadow))
   "Face used for drawings such as thread trees.")
 
 ;;;; Icons
@@ -558,13 +558,18 @@ possible, see `minimail--key-match-p'."
   "Icons used by Minimail."
   :group 'minimail)
 
+(defvar -image-directory
+  (expand-file-name "images/" (when-let* ((f (macroexp-file-name)))
+                                (file-name-directory f)))
+  "Directory containing icon images.")
+
 (define-icon minimail-mailbox nil
   '((emoji "🗂️") (text ""))
   "Generic icon for mailboxes."
   :version "0.3")
 
 (define-icon minimail-mailbox-closed minimail-mailbox
-  '((emoji "📁") (symbol "⊞ ")(text "[+]"))
+  '((emoji "📁") (symbol "⊞ ") (text "[+]"))
   "Icon for mailboxes with children, when closed."
   :version "0.3")
 
@@ -656,25 +661,33 @@ possible, see `minimail--key-match-p'."
   :version "0.3")
 
 (define-icon minimail-thread-leaf-terminal nil
-  '((symbol "└─ " :face minimail-line-drawing)
+  `((image ,(expand-file-name "thread-leaf-terminal.svg" -image-directory)
+           :height (1 . ch) :face minimail-line-drawing)
+    (symbol "└─ " :face minimail-line-drawing)
     (text "`-- " :face minimail-line-drawing))
   "Tree-drawing symbol for a leaf which is last among its siblings."
   :version "0.4")
 
 (define-icon minimail-thread-leaf-nonterminal nil
-  '((symbol "├─ " :face minimail-line-drawing)
+  `((image ,(expand-file-name "thread-leaf-nonterminal.svg" -image-directory)
+           :height (1 . ch) :face minimail-line-drawing)
+    (symbol "├─ " :face minimail-line-drawing)
     (text "|-- " :face minimail-line-drawing))
   "Tree-drawing symbol for leaf which is not last among its siblings."
   :version "0.4")
 
 (define-icon minimail-thread-parent-terminal nil
-  '((symbol "   " :face minimail-line-drawing)
+  `((image ,(expand-file-name "thread-parent-terminal.svg" -image-directory)
+           :height (1 . ch) :face minimail-line-drawing)
+    (symbol "   " :face minimail-line-drawing)
     (text "    " :face minimail-line-drawing))
   "Tree-drawing symbol for a parent which is last among its siblings."
   :version "0.4")
 
 (define-icon minimail-thread-parent-nonterminal nil
-  '((symbol "│  " :face minimail-line-drawing)
+  `((image ,(expand-file-name "thread-parent-nonterminal.svg" -image-directory)
+           :height (1 . ch) :face minimail-line-drawing)
+    (symbol "│  " :face minimail-line-drawing)
     (text "|   " :face minimail-line-drawing))
   "Tree-drawing symbol for a parent which is not last among its siblings."
   :version "0.4")
