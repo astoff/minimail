@@ -302,7 +302,7 @@ athunk doesn't resolve immediately."
 
 (defcustom minimail-connection-idle-timeout 60
   "Time in seconds a network connection can remain open without activity."
-  :type 'boolean)
+  :type 'natnum)
 
 (defcustom minimail-message-cache-size 20
   "Maximum number of messages to keep cached in memory."
@@ -835,6 +835,12 @@ MAILBOX-NAME in it."
         (cons addr (unless (string-empty-p name) name)))
     (list address)))
 
+(defun -reset-timer (timer secs)
+  "Make existing TIMER run in SECS seconds from now."
+  (cancel-timer timer)
+  (timer-set-time timer (time-add nil secs))
+  (timer-activate timer))
+
 ;;;; vtable tricks
 
 (defun -vtable-ensure-table ()
@@ -1179,8 +1185,7 @@ before that, while possible, blocks Emacs."
 (defun -imap-process-filter (proc string)
   "Filter function for IMAP processes."
   (with-current-buffer (process-buffer proc)
-    (timer-set-time -imap-idle-timer
-                    (time-add nil minimail-connection-idle-timeout))
+    (-reset-timer -imap-idle-timer minimail-connection-idle-timeout)
     (save-excursion
       (goto-char (point-max))
       (insert string))
@@ -1229,6 +1234,7 @@ before that, while possible, blocks Emacs."
 When a response arrives, CALLBACK is called, on a buffer containing the
 server response, with two arguments: an error symbol and a message."
   (with-current-buffer (process-buffer proc)
+    (-reset-timer -imap-idle-timer minimail-connection-idle-timeout)
     (let ((tag (incf -imap-last-tag)))
       (-log-message "request: %s %s\n%s"
                     proc
