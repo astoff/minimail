@@ -381,8 +381,22 @@ This is used in `minimail-mailbox-mode' buffers."
 
 (defcustom minimail-default-directory "~/"
   "Default directory for Minimail buffers."
-  :type '(choice (const :tag "Current directory" nil)
-		 directory))
+  :type '(choice (const :tag "Current directory" nil) directory))
+
+(defcustom minimail-polling-interval nil
+  "If non-nil, check for new messages at the given time interval, in seconds.
+Currently, this doesn't apply to search mailboxes."
+  :type '(choice (natnum :tag "Seconds")
+                 (const :tag "No polling" nil)))
+
+(defcustom minimail-notifications nil
+  "Whether to display notifications when a mailbox is updated.
+It can be nil to disable notifications, t for the default
+implementation, or a function.  The latter will be called with two
+arguments, the mailbox buffer and a list of new messages."
+  :type '(choice (const :tag "Default method" t)
+                 (function :tag "Custom function")
+                 (const :tag "No notifications" nil)))
 
 (defgroup minimail-accounts
   '((message-server-alist custom-variable))
@@ -430,6 +444,15 @@ and the corresponding value is a plist with the following information:
 :fetch-limit
   Account or mailbox-specific override for `minimail-fetch-limit'.
 
+:polling-interval
+  Account or mailbox-specific override for `minimail-polling-interval'.
+
+:notifications
+  Account or mailbox-specific override for `minimail-notifications'.
+
+:default-directory
+  Account or mailbox-specific override for `minimail-default-directory'.
+
 :mailbox-columns
   Mailbox-specific override for `minimail-mailbox-mode-columns'.
 
@@ -453,45 +476,62 @@ possible, see `minimail--key-match-p'."
      :tag "Account properties"
      :options
      ((:incoming-url string)
-      (:mail-address    ,(-custom-type-query-alist
-                          :allow-single t :value ""
-                          :key-type 'mailbox :value-type 'string))
-      (:signature       ,(-custom-type-query-alist
-                          :allow-single t
-                          :key-type 'mailbox
-                          :value-type '(choice
-                                        (const :tag "Default" nil)
-                                        (function-item :tag "No signature" ignore)
-                                        (string :tag "String to insert")
-                                        (function :tag "Function to call")
-                                        (list :tag "Use signature file"
-                                              (const :format "" file) file))))
-      (:thread-style      ,(-custom-type-query-alist
-                            :allow-single t
-                            :key-type 'mailbox
-                            :value-type (get 'minimail-thread-style 'custom-type)))
-      (:fetch-limit       ,(-custom-type-query-alist
-                            :allow-single t :value 100
-                            :key-type 'mailbox :value-type 'natnum))
-      (:default-directory ,(-custom-type-query-alist
-                            :allow-single t
-                            :key-type 'mailbox
-                            :value-type '(choice (const :tag "Current directory" nil)
-		                                 directory)))
-      (:mailbox-columns   ,(-custom-type-query-alist
-                            :allow-single t
-                            :key-type 'mailbox
-                            :value-type (plist-get
-                                         (cdr (get 'minimail-mailbox-mode-columns
-                                                   'custom-type))
-                                         :value-type)))
-      (:mailbox-sort-by   ,(-custom-type-query-alist
-                            :allow-single t
-                            :key-type 'mailbox
-                            :value-type (plist-get
-                                         (cdr (get 'minimail-mailbox-mode-sort-by
-                                                   'custom-type))
-                                         :value-type)))))))
+      (:mail-address
+       ,(-custom-type-query-alist
+         :allow-single t :value ""
+         :key-type 'mailbox :value-type 'string))
+      (:signature
+       ,(-custom-type-query-alist
+         :allow-single t
+         :key-type 'mailbox
+         :value-type '(choice
+                       (const :tag "Default" nil)
+                       (function-item :tag "No signature" ignore)
+                       (string :tag "String to insert")
+                       (function :tag "Function to call")
+                       (list :tag "Use signature file"
+                             (const :format "" file) file))))
+      (:thread-style
+       ,(-custom-type-query-alist
+         :allow-single t
+         :key-type 'mailbox
+         :value-type (get 'minimail-thread-style 'custom-type)))
+      (:fetch-limit
+       ,(-custom-type-query-alist
+         :allow-single t :value 100
+         :key-type 'mailbox :value-type 'natnum))
+      (:polling-interval
+       ,(-custom-type-query-alist
+         :allow-single t :value nil
+         :key-type 'mailbox
+         :value-type (get 'minimail-polling-interval
+                          'custom-type)))
+      (:notifications
+       ,(-custom-type-query-alist
+         :allow-single t :value nil
+         :key-type 'mailbox
+         :value-type (get 'minimail-notifications 'custom-type)))
+      (:default-directory
+       ,(-custom-type-query-alist
+         :allow-single t
+         :key-type 'mailbox
+         :value-type (get 'minimail-default-directory 'custom-type)))
+      (:mailbox-columns
+       ,(-custom-type-query-alist
+         :allow-single t
+         :key-type 'mailbox
+         :value-type (plist-get
+                      (cdr (get 'minimail-mailbox-mode-columns
+                                'custom-type))
+                      :value-type)))
+      (:mailbox-sort-by
+       ,(-custom-type-query-alist
+         :allow-single t
+         :key-type 'mailbox
+         :value-type (plist-get
+                      (cdr (get 'minimail-mailbox-mode-sort-by
+                                'custom-type))
+                      :value-type)))))))
 
 ;;;; Faces
 
@@ -663,6 +703,11 @@ mailbox, or nil when the connection is in unselected state.")
 
 (defvar-local -message-list nil)
 
+(defvar-local -local-timer nil
+  "A timer associated to the current buffer.
+In a mailbox buffer, it controls polling for new messages.
+In an IMAP connection buffer, it controls the idleness timeout.")
+
 (defvar -minibuffer-update-hook nil
   "Hook run when minibuffer completion candidates are updated.")
 
@@ -780,6 +825,8 @@ cell (ACCOUNT . MAILBOX-NAME).  We then proceed as follows:
       (symbol-value
        (alist-get keyword
                   '((:fetch-limit . minimail-fetch-limit)
+                    (:polling-interval . minimail-polling-interval)
+                    (:notifications . minimail-notifications)
                     (:default-directory . minimail-default-directory)
                     ;; Unlike other keywords, we care to distinguish
                     ;; when this one is explicitly set
@@ -1138,7 +1185,6 @@ contain quoted strings with non-ASCII characters."
 (define-error '-imap-response-bad "IMAP BAD response" '-imap-error)
 
 (defvar-local -imap-callbacks nil)
-(defvar-local -imap-idle-timer nil)
 (defvar-local -imap-last-tag nil)
 
 (defun -imap-connect (name host service tls callback)
@@ -1162,9 +1208,9 @@ before that, while possible, blocks Emacs."
       (set-buffer-multibyte nil)
       (setq -imap-last-tag 0)
       (setq -imap-callbacks `((0 . ,callback)))
-      (setq -imap-idle-timer (run-with-timer
-                              minimail-connection-idle-timeout nil
-                              #'delete-process proc)))
+      (setq -local-timer (run-with-timer
+                          minimail-connection-idle-timeout nil
+                          #'delete-process proc)))
     proc))
 
 (defun -imap-process-sentinel (proc message)
@@ -1185,7 +1231,7 @@ before that, while possible, blocks Emacs."
 (defun -imap-process-filter (proc string)
   "Filter function for IMAP processes."
   (with-current-buffer (process-buffer proc)
-    (-reset-timer -imap-idle-timer minimail-connection-idle-timeout)
+    (-reset-timer -local-timer minimail-connection-idle-timeout)
     (save-excursion
       (goto-char (point-max))
       (insert string))
@@ -1234,7 +1280,7 @@ before that, while possible, blocks Emacs."
 When a response arrives, CALLBACK is called, on a buffer containing the
 server response, with two arguments: an error symbol and a message."
   (with-current-buffer (process-buffer proc)
-    (-reset-timer -imap-idle-timer minimail-connection-idle-timeout)
+    (-reset-timer -local-timer minimail-connection-idle-timeout)
     (let ((tag (incf -imap-last-tag)))
       (-log-message "request: %s %s\n%s"
                     proc
@@ -2425,7 +2471,39 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
                         `((,i . ,dir))))
                     sortnames))
            (setq -sort-by-thread (alist-get 'thread sortnames)))
+         (when-let* ((_ (not search))
+                     (secs (-settings-scalar-get :polling-interval mailbox))
+                     (fun (lambda ()
+                            (when (buffer-live-p buffer)
+                              (with-current-buffer buffer
+                                ;; TODO: use CONDSTORE or UIDNEXT for
+                                ;; more efficient polling.
+                                (-mailbox-buffer-refresh))))))
+           (setq -local-timer (run-with-timer (max 10 secs) nil fun)))
          (-mailbox-buffer-update messages))))))
+
+(defun -notify (buffer new)
+  "Notify about new messages in mailbox BUFFER.
+NEW is the list of new messages.  Use a desktop notification if D-Bus is
+available, else an echo area message."
+  (let ((msg (format "%s new message%s in %s"
+                     (length new)
+                     (if (length= new 1) "" "s")
+                     (buffer-name buffer))))
+    (cond
+     ((featurep 'dbusbind)
+      (require 'notifications)
+      (declare-function notifications-notify "notifications")
+      (notifications-notify
+       :title "New mail"
+       :body msg
+       :actions '("default" "Show mailbox")
+       :category "email.arrived"
+       :on-action (lambda (_ action)
+                    (pcase action
+                      ("default" (when (buffer-live-p buffer)
+                                   (pop-to-buffer buffer)))))))
+     (t (message "[Minimail] %s" msg)))))
 
 (defun -mailbox-buffer-refresh (&rest _)
   (unless (derived-mode-p #'minimail-mailbox-mode)
@@ -2436,6 +2514,9 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
          (search (alist-get 'search -local-state)))
     (when search (error "Not implemented"))
     (-set-mode-line-suffix 'loading)
+    (when-let* ((timer -local-timer)
+                (secs (-settings-scalar-get :polling-interval mailbox)))
+      (-reset-timer timer (max 10 secs)))
     (athunk-run
      (athunk-let*
          ((messages <- (athunk-condition-case err
@@ -2445,6 +2526,19 @@ MENU and CLICK are as expected of a member of `context-menu-functions'."
                             (signal (car err) (cdr err))))))
        (with-current-buffer buffer
          (-set-mode-line-suffix nil)
+         (when-let*
+             ((option (-settings-scalar-get :notifications mailbox))
+              (fun (cond ((functionp option) option)
+                         ((not (get-buffer-window buffer)) #'-notify)))
+              (hash (make-hash-table :size (length -message-list)))
+              (diff (progn
+                      (dolist (msg -message-list)
+                        (puthash (-message-id msg) t hash))
+                      (mapcan (lambda (msg)
+                                (unless (gethash (-message-id msg) hash)
+                                  (list msg)))
+                              messages))))
+           (funcall fun buffer diff))
          (-mailbox-buffer-update messages))))))
 
 (defun minimail-load-more-messages (&optional count)

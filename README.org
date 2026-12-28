@@ -9,9 +9,10 @@ sending messages:
 
 - Rendering of MIME content (via Gnus)
 - Composing, replying to and forwarding messages
+- Searching by message attributes or full text
+- Watching for new messages and desktop notifications
 - Multi-account support
 - OAuth login (at least under GNOME, see below)
-- Message search
 - Copying and moving messages between mailboxes (also archive, move to
   trash, move to junk folder)
 - Sorting by thread, in two modes: shallow (just one nesting level,
@@ -20,7 +21,6 @@ sending messages:
 
 Here is a list of planned features:
 
-- Watching for new messages and notifications
 - Virtual mailboxes a.k.a. bookmarked searches
 - Various optimizations, perhaps a persistent cache
 
