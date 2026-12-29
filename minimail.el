@@ -1135,17 +1135,18 @@ contain quoted strings with non-ASCII characters."
 (defvar-local -imap-idle-timer nil)
 (defvar-local -imap-last-tag nil)
 
-(defun -imap-connect (name host port type callback)
+(defun -imap-connect (name host service tls callback)
   "Return a network stream connected to an IMAP server.
-NAME, HOST, PORT and TYPE are as in `open-network-stream'.
+NAME, HOST and SERVICE are as in `open-network-stream'; with TLS
+non-nil, pass :type \\='tls, else open an unencrypted connection.
 
 CALLBACK is called with two arguments, nil and the network process, when
 the connection is finally open.  Note that sending data to the process
 before that, while possible, blocks Emacs."
   (let* ((buffer (generate-new-buffer (format " *%s*" name)))
          (proc (open-network-stream
-                name buffer host port
-                :type type
+                name buffer host service
+                :type (if tls 'tls 'plain)
                 :coding 'binary
                 :nowait t)))
     (set-process-filter proc #'-imap-process-filter)
@@ -1266,9 +1267,10 @@ For a NO or BAD response or a network error, signals an error."
       ((props (or (alist-get account minimail-accounts)
                   (error "Invalid account: %s" account)))
        (url (url-generic-parse-url (plist-get props :incoming-url)))
-       (type (pcase-exhaustive (url-type url)
-               ("imaps" 'tls)
-               ("imap" 'starttls)))
+       (tls (pcase-exhaustive (url-type url)
+               ("imaps" t)
+               ("imap" nil)))
+       (service (or (url-portspec url) (and tls 993) 143))
        ;; If URL has no username, guess it from the :mail-address
        ;; account property.
        (user (or (when (url-user url)
@@ -1301,13 +1303,18 @@ For a NO or BAD response or a network error, signals an error."
                     (athunk-wrap (auth-info-password auth))))
        (proc <- (lambda (cont)
                   (-imap-connect (format "minimail-%s" account)
-                                 (url-host url)
-                                 (or (url-portspec url)
-                                     (pcase type
-                                       ('tls 993)
-                                       ('starttls 143)))
-                                 type
-                                 cont)))
+                                 (url-host url) service tls cont)))
+       ;; Perform STARTTLS in case of an imap:// URL.  We do it
+       ;; unconditionally, without checking for capabilities, because
+       ;; why bother?
+       (_ <- (if tls (athunk-wrap nil)
+               (athunk-let*
+                   ((_ <- (-asend-command proc "STARTTLS")))
+                 (with-current-buffer (process-buffer proc)
+                   (erase-buffer))
+                 (gnutls-negotiate :process proc
+                                   :hostname (puny-encode-domain (url-host url))
+                                   :verify-error t))))
        (cmd (seq-some
              (lambda (mech)
                (pcase mech
