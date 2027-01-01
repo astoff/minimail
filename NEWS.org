@@ -1,3 +1,10 @@
+* Version 0.6
+- New options: =minimail-polling-interval=, =minimail-notifications=.
+- Use SVG images to draw more pleasant thread trees.
+- New commands: =minimail-toggle-thread=,
+  =minimail-toggle-all-threads=.
+- New option: =minimail-default-directory=.
+
 * Version 0.5
 - New commands: =minimail-{next,previous}-message-unseen=.
 - New commands: =minimail-message-archived-at=,
